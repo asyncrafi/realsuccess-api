@@ -576,9 +576,14 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 full_avatar = f"https://api.ourrealsuccess.com{avatar_path}"
             else:
                 full_avatar = avatar_path or ""
+            call_id = str(data.get("call_id") or "").strip()
+            if msg_type == "call_offer" and not call_id:
+                import uuid
+                call_id = str(uuid.uuid4())
             call_payload = {
                 "type": "webrtc_signal_event",
                 "signal_type": msg_type,
+                "call_id": call_id,
                 "from_user_id": self.user.id,
                 "from_name": "RealSuccess Staff" if self.user.is_staff else display_name,
                 "from_avatar": full_avatar,
@@ -618,6 +623,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                             body="RealSuccess Staff is calling you...",
                             data={
                                 "type": "call_offer",
+                                "call_id": call_id,
                                 "from_user_id": str(self.user.id),
                                 "from_name": "RealSuccess Staff",
                                 "from_avatar": full_avatar,
@@ -651,7 +657,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                         staff_ids,
                         title=f"Incoming Call from {display_name}",
                         body="Tap to answer in RealSuccess",
-                        data={"type": "call_offer", "from_user_id": str(self.user.id), "from_name": display_name},
+                        data={"type": "call_offer", "call_id": call_id, "from_user_id": str(self.user.id), "from_name": display_name},
                     )
 
         elif msg_type == "live_typing":
@@ -727,9 +733,14 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 full_avatar = f"https://api.ourrealsuccess.com{avatar_path}"
             else:
                 full_avatar = avatar_path or ""
+            call_id = str(data.get("call_id") or "").strip()
+            if msg_type == "call_offer" and not call_id:
+                import uuid
+                call_id = str(uuid.uuid4())
             call_payload = {
                 "type": "webrtc_signal_event",
                 "signal_type": msg_type,
+                "call_id": call_id,
                 "from_user_id": self.user.id,
                 "from_name": "RealSuccess Staff" if self.user.is_staff else display_name,
                 "from_avatar": full_avatar,
@@ -769,6 +780,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                             body="RealSuccess Staff is calling you...",
                             data={
                                 "type": "call_offer",
+                                "call_id": call_id,
                                 "from_user_id": str(self.user.id),
                                 "from_name": "RealSuccess Staff",
                                 "from_avatar": full_avatar,
@@ -802,7 +814,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                         staff_ids,
                         title=f"Incoming Call from {display_name}",
                         body="Tap to answer in RealSuccess",
-                        data={"type": "call_offer", "from_user_id": str(self.user.id), "from_name": display_name},
+                        data={"type": "call_offer", "call_id": call_id, "from_user_id": str(self.user.id), "from_name": display_name},
                     )
 
     async def chat_message_event(self, event):
@@ -869,6 +881,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         """Relays P2P WebRTC call signaling between Admin and Attendee."""
         await self.send(text_data=json.dumps({
             "type": event["signal_type"],
+            "call_id": event.get("call_id", ""),
             "from_user_id": event["from_user_id"],
             "from_name": event["from_name"],
             "from_avatar": event.get("from_avatar", ""),
