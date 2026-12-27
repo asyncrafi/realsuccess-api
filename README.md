@@ -112,6 +112,22 @@ Permanently purges the user record, profile, ticket purchases, chat messages, an
   }
   ```
 
+### WebRTC Call Connectivity
+Authenticated call clients fetch ICE servers from `GET /api/chat/call-ice-servers/`.
+The endpoint always includes Google STUN and can issue short-lived credentials for
+a TURN service using the TURN REST shared-secret mechanism. Configure the backend:
+
+```dotenv
+CALL_TURN_URLS=turn:turn.example.com:3478,turns:turn.example.com:5349
+CALL_TURN_SHARED_SECRET=<same-secret-configured-on-your-TURN-server>
+CALL_TURN_CREDENTIAL_TTL_SECONDS=3600
+```
+
+Provision and firewall the TURN service before setting these values. The shared
+secret stays on the backend; clients receive only an expiring username/password.
+Without a TURN service, calls continue to use STUN only and may fail on restrictive
+mobile, corporate, or symmetric-NAT networks.
+
 ---
 
 ## 🚀 Quick Start with Docker

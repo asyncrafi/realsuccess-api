@@ -21,6 +21,7 @@ from .consumers import (
     delete_chat_message_sync,
     broadcast_message_deleted_sync,
 )
+from .call_config import build_call_ice_servers
 
 
 class TeamMemberListMessagesView(BaseResponseMixin, APIView):
@@ -343,4 +344,15 @@ class CallHistoryListView(BaseResponseMixin, APIView):
         return self.success_response(
             data=results,
             message="Call history retrieved successfully",
+        )
+
+
+class CallIceServersView(BaseResponseMixin, APIView):
+    """Returns STUN and short-lived TURN credentials for authenticated calls."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return self.success_response(
+            data={"ice_servers": build_call_ice_servers(request.user.id)},
+            message="Call connection servers retrieved successfully",
         )

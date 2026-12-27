@@ -14,6 +14,13 @@ env_file = os.path.join(BASE_DIR, ".env")
 if os.path.exists(env_file):
     environ.Env.read_env(env_file)
 
+# WebRTC relay credentials are generated per authenticated caller.
+CALL_TURN_URLS = env.list("CALL_TURN_URLS", default=[])
+CALL_TURN_SHARED_SECRET = env("CALL_TURN_SHARED_SECRET", default="")
+CALL_TURN_CREDENTIAL_TTL_SECONDS = env.int(
+    "CALL_TURN_CREDENTIAL_TTL_SECONDS", default=3600
+)
+
 # Security
 SECRET_KEY = env("SECRET_KEY", default="django-insecure-realsuccess-key-secret-123")
 BASE_URL = env("BASE_URL", default="http://localhost:8000")
