@@ -99,12 +99,25 @@ def _send_fcm_worker(tokens: list, title: str, body: str, data: dict):
                     token=token,
                     android=messaging.AndroidConfig(
                         priority="high",
-                        notification=messaging.AndroidNotification(sound="default"),
+                        notification=messaging.AndroidNotification(
+                            channel_id="default_channel",
+                            sound="default",
+                            default_sound=True,
+                            default_vibrate_timings=True,
+                        ),
                     ),
                     apns=messaging.APNSConfig(
-                        headers={"apns-priority": "10"},
+                        headers={
+                            "apns-priority": "10",
+                            "apns-push-type": "alert",
+                        },
                         payload=messaging.APNSPayload(
-                            aps=messaging.Aps(sound="default"),
+                            aps=messaging.Aps(
+                                alert=messaging.ApsAlert(title=title, body=body),
+                                badge=1,
+                                sound="default",
+                                content_available=True,
+                            ),
                         ),
                     ),
                 )
