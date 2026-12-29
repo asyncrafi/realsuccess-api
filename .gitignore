@@ -53,8 +53,9 @@ logs/
 staticfiles/
 media/
 
-# Environment files
+# Environment files & credentials
 .env
 !.env.example
 *.p8
+firebase-service-account.json
 celerybeat-schedule*
