@@ -157,12 +157,50 @@ class AnnouncementDetailView(BaseResponseMixin, generics.RetrieveUpdateDestroyAP
         return self.success_response(data=serializer.data)
 
     def update(self, request, *args, **kwargs):
+        uploaded_file = request.FILES.get("file") or request.FILES.get("attachment")
+        if uploaded_file:
+            import os
+            ext = os.path.splitext(uploaded_file.name)[1].lower()
+            if ext in (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".3gp"):
+                return self.error_response(
+                    message="Direct video uploads are not allowed. Please paste a YouTube or Vimeo video link instead.",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
         partial = kwargs.pop("partial", False)
         instance = self.get_object()
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
-        return self.updated_response(data=serializer.data, message="Announcement updated successfully")
+        announcement = serializer.save()
+
+        if uploaded_file:
+            import os
+            ext = os.path.splitext(uploaded_file.name)[1].lower()
+            if ext in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic"):
+                ftype = "Image"
+            elif ext == ".pdf":
+                ftype = "PDF"
+            else:
+                ftype = "Document"
+
+            size_bytes = getattr(uploaded_file, "size", 0) or 0
+            if size_bytes >= 1024 * 1024:
+                fsize = f"{size_bytes / (1024 * 1024):.1f} MB"
+            else:
+                fsize = f"{max(1, size_bytes // 1024)} KB"
+
+            AnnouncementAttachment.objects.create(
+                announcement=announcement,
+                name=uploaded_file.name,
+                file=uploaded_file,
+                file_type=ftype,
+                size=fsize,
+            )
+
+        return self.updated_response(
+            data=self.get_serializer(announcement).data,
+            message="Announcement updated successfully",
+        )
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
