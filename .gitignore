@@ -56,4 +56,5 @@ media/
 # Environment files
 .env
 !.env.example
+*.p8
 celerybeat-schedule*

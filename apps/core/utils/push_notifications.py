@@ -7,7 +7,10 @@ from django.conf import settings
 _firebase_app = None
 _firebase_init_attempted = False
 
-_apns_jwt_cache = {"token": None, "issued_at": 0.0}
+_apns_jwt_cache = {
+    "sandbox": {"token": None, "issued_at": 0.0, "kid": ""},
+    "production": {"token": None, "issued_at": 0.0, "kid": ""},
+}
 _apns_jwt_lock = threading.Lock()
 _apns_warned_missing = False
 
@@ -15,58 +18,103 @@ APNS_PROD_HOST = "api.push.apple.com"
 APNS_SANDBOX_HOST = "api.sandbox.push.apple.com"
 
 
+def _read_key_material(raw_env: str, path_env: str) -> str:
+    raw = os.environ.get(raw_env, "").strip()
+    if raw:
+        return raw.replace("\\n", "\n")
+    key_path = os.environ.get(path_env, "").strip()
+    if key_path and os.path.exists(key_path):
+        try:
+            with open(key_path, "r", encoding="utf-8") as f:
+                return f.read()
+        except Exception as exc:
+            print(f"⚠️ [APNs VoIP] Failed reading key file {key_path}: {exc}", flush=True)
+    return ""
+
+
 def _get_apns_config():
-    key_id = os.environ.get("APNS_KEY_ID", "").strip()
-    team_id = os.environ.get("APNS_TEAM_ID", "S2FX8YG4PM").strip() or "S2FX8YG4PM"
+    team_id = os.environ.get("APNS_TEAM_ID", "S2FX8YG4PM").strip().upper() or "S2FX8YG4PM"
     bundle_id = os.environ.get("APNS_BUNDLE_ID", "com.tawfiq.realsuccess").strip() or "com.tawfiq.realsuccess"
     voip_topic = os.environ.get("APNS_VOIP_TOPIC", "").strip() or f"{bundle_id}.voip"
     use_sandbox_default = os.environ.get("APNS_USE_SANDBOX", "").strip().lower() in ("true", "1", "yes")
-    auth_key_raw = os.environ.get("APNS_AUTH_KEY", "").strip()
-    key_path = os.environ.get(
-        "APNS_KEY_PATH",
-        os.path.join(str(settings.BASE_DIR), "apns-auth-key.p8"),
-    ).strip()
 
-    private_key = ""
-    if auth_key_raw:
-        private_key = auth_key_raw.replace("\\n", "\n")
-    elif key_path and os.path.exists(key_path):
+    # Legacy single-key fallback (works when one key covers both environments)
+    default_key_id = os.environ.get("APNS_KEY_ID", "").strip()
+    default_key_path = (
+        os.environ.get("APNS_AUTH_KEY_PATH", "").strip()
+        or os.environ.get("APNS_KEY_PATH", "").strip()
+        or os.path.join(str(settings.BASE_DIR), "apns-auth-key.p8")
+    )
+    default_private_key = _read_key_material("APNS_AUTH_KEY", "APNS_AUTH_KEY_PATH")
+    if not default_private_key and default_key_path and os.path.exists(default_key_path):
         try:
-            with open(key_path, "r", encoding="utf-8") as f:
-                private_key = f.read()
+            with open(default_key_path, "r", encoding="utf-8") as f:
+                default_private_key = f.read()
         except Exception as exc:
-            print(f"⚠️ [APNs VoIP] Failed reading key file {key_path}: {exc}", flush=True)
+            print(f"⚠️ [APNs VoIP] Failed reading key file {default_key_path}: {exc}", flush=True)
+
+    # Environment-specific keys (supports Apple environment-scoped .p8 keys:
+    # Sandbox for Xcode/debug, Production for TestFlight/App Store).
+    sandbox_key_id = os.environ.get("APNS_SANDBOX_KEY_ID", "").strip() or default_key_id
+    sandbox_private_key = (
+        _read_key_material("APNS_SANDBOX_AUTH_KEY", "APNS_SANDBOX_KEY_PATH")
+        or default_private_key
+    )
+    prod_key_id = os.environ.get("APNS_PROD_KEY_ID", "").strip() or default_key_id
+    prod_private_key = (
+        _read_key_material("APNS_PROD_AUTH_KEY", "APNS_PROD_KEY_PATH")
+        or default_private_key
+    )
 
     return {
-        "key_id": key_id,
         "team_id": team_id,
         "bundle_id": bundle_id,
         "voip_topic": voip_topic,
         "use_sandbox_default": use_sandbox_default,
-        "private_key": private_key,
+        "envs": {
+            "sandbox": {
+                "host": APNS_SANDBOX_HOST,
+                "key_id": sandbox_key_id,
+                "private_key": sandbox_private_key,
+            },
+            "production": {
+                "host": APNS_PROD_HOST,
+                "key_id": prod_key_id,
+                "private_key": prod_private_key,
+            },
+        },
     }
+
+
+def _env_has_creds(cfg: dict, env_name: str) -> bool:
+    env_cfg = cfg["envs"].get(env_name, {})
+    return bool(cfg["team_id"] and env_cfg.get("key_id") and env_cfg.get("private_key"))
 
 
 def is_apns_voip_configured() -> bool:
     cfg = _get_apns_config()
-    return bool(cfg["key_id"] and cfg["team_id"] and cfg["private_key"])
+    return _env_has_creds(cfg, "sandbox") or _env_has_creds(cfg, "production")
 
 
-def _get_apns_jwt(cfg: dict) -> str:
+def _get_apns_jwt(cfg: dict, env_name: str) -> str:
+    env_cfg = cfg["envs"][env_name]
+    kid = env_cfg["key_id"]
     now = time.time()
     with _apns_jwt_lock:
-        if _apns_jwt_cache["token"] and (now - _apns_jwt_cache["issued_at"]) < 3000:
-            return _apns_jwt_cache["token"]
+        entry = _apns_jwt_cache[env_name]
+        if entry["token"] and entry["kid"] == kid and (now - entry["issued_at"]) < 3000:
+            return entry["token"]
         import jwt
 
         token = jwt.encode(
             {"iss": cfg["team_id"], "iat": int(now)},
-            cfg["private_key"],
+            env_cfg["private_key"],
             algorithm="ES256",
-            headers={"alg": "ES256", "kid": cfg["key_id"]},
+            headers={"alg": "ES256", "kid": kid},
         )
-        _apns_jwt_cache["token"] = token
-        _apns_jwt_cache["issued_at"] = now
+        entry["token"] = token
+        entry["issued_at"] = now
+        entry["kid"] = kid
         return token
 
 
@@ -86,11 +134,12 @@ def _send_apns_voip_worker(targets: list, title: str, body: str, data: dict):
     """
     global _apns_warned_missing
     cfg = _get_apns_config()
-    if not (cfg["key_id"] and cfg["team_id"] and cfg["private_key"]):
+    if not (_env_has_creds(cfg, "sandbox") or _env_has_creds(cfg, "production")):
         if not _apns_warned_missing:
             _apns_warned_missing = True
             print(
-                "ℹ️ [APNs VoIP] Not configured yet (set APNS_KEY_ID and APNS_KEY_PATH or APNS_AUTH_KEY); "
+                "ℹ️ [APNs VoIP] Not configured yet (set APNS_SANDBOX_KEY_ID/APNS_SANDBOX_KEY_PATH "
+                "and/or APNS_PROD_KEY_ID/APNS_PROD_KEY_PATH, or APNS_KEY_ID/APNS_KEY_PATH); "
                 "falling back to FCM push.",
                 flush=True,
             )
@@ -99,7 +148,6 @@ def _send_apns_voip_worker(targets: list, title: str, body: str, data: dict):
     try:
         from apps.accounts.models import UserProfile
 
-        jwt_token = _get_apns_jwt(cfg)
         str_data = {str(k): str(v) for k, v in (data or {}).items()}
         call_id = str_data.get("call_id") or ""
         caller_name = str_data.get("from_name") or title or "RealSuccess Staff"
@@ -122,8 +170,7 @@ def _send_apns_voip_worker(targets: list, title: str, body: str, data: dict):
             "call_type": call_type,
         }
 
-        headers = {
-            "authorization": f"bearer {jwt_token}",
+        base_headers = {
             "apns-topic": cfg["voip_topic"],
             "apns-push-type": "voip",
             "apns-priority": "10",
@@ -133,24 +180,31 @@ def _send_apns_voip_worker(targets: list, title: str, body: str, data: dict):
         for profile_id, voip_token, voip_env in targets:
             preferred_env = (voip_env or "").strip().lower()
             if preferred_env == "sandbox":
-                primary_host, fallback_host = APNS_SANDBOX_HOST, APNS_PROD_HOST
                 primary_env, fallback_env = "sandbox", "production"
             elif preferred_env == "production":
-                primary_host, fallback_host = APNS_PROD_HOST, APNS_SANDBOX_HOST
                 primary_env, fallback_env = "production", "sandbox"
             elif cfg["use_sandbox_default"]:
-                primary_host, fallback_host = APNS_SANDBOX_HOST, APNS_PROD_HOST
                 primary_env, fallback_env = "sandbox", "production"
             else:
-                primary_host, fallback_host = APNS_PROD_HOST, APNS_SANDBOX_HOST
                 primary_env, fallback_env = "production", "sandbox"
 
+            if not _env_has_creds(cfg, primary_env) and _env_has_creds(cfg, fallback_env):
+                primary_env, fallback_env = fallback_env, primary_env
+
+            primary_host = cfg["envs"][primary_env]["host"]
+            fallback_host = cfg["envs"][fallback_env]["host"]
+
             try:
-                resp = _post_apns_voip(primary_host, voip_token, payload, headers)
+                primary_headers = {
+                    **base_headers,
+                    "authorization": f"bearer {_get_apns_jwt(cfg, primary_env)}",
+                }
+                resp = _post_apns_voip(primary_host, voip_token, payload, primary_headers)
                 if resp.status_code == 200:
                     apns_id = resp.headers.get("apns-id", "")
                     print(
-                        f"✅ [APNs VoIP Sent] host={primary_host} topic={cfg['voip_topic']} id={apns_id}",
+                        f"✅ [APNs VoIP Sent] env={primary_env} host={primary_host} "
+                        f"topic={cfg['voip_topic']} id={apns_id}",
                         flush=True,
                     )
                     if not preferred_env:
@@ -164,22 +218,26 @@ def _send_apns_voip_worker(targets: list, title: str, body: str, data: dict):
                     pass
                 reason = err_body.get("reason", "")
 
-                # Automatically retry opposite APNs environment on BadDeviceToken
-                # (covers Xcode debug vs TestFlight/App Store token mismatch).
-                if resp.status_code == 400 and reason == "BadDeviceToken":
-                    retry_resp = _post_apns_voip(fallback_host, voip_token, payload, headers)
+                # Automatically retry opposite APNs environment + matching key on
+                # BadDeviceToken (covers Xcode debug vs TestFlight/App Store mismatch).
+                if resp.status_code == 400 and reason == "BadDeviceToken" and _env_has_creds(cfg, fallback_env):
+                    fallback_headers = {
+                        **base_headers,
+                        "authorization": f"bearer {_get_apns_jwt(cfg, fallback_env)}",
+                    }
+                    retry_resp = _post_apns_voip(fallback_host, voip_token, payload, fallback_headers)
                     if retry_resp.status_code == 200:
                         apns_id = retry_resp.headers.get("apns-id", "")
                         print(
-                            f"✅ [APNs VoIP Sent (fallback)] host={fallback_host} "
+                            f"✅ [APNs VoIP Sent (fallback)] env={fallback_env} host={fallback_host} "
                             f"topic={cfg['voip_topic']} id={apns_id}",
                             flush=True,
                         )
                         UserProfile.objects.filter(pk=profile_id).update(voip_env=fallback_env)
                         continue
                     print(
-                        f"⚠️ [APNs VoIP Warning] primary={resp.status_code}:{reason} "
-                        f"fallback({fallback_host})={retry_resp.status_code}:{retry_resp.text[:200]}",
+                        f"⚠️ [APNs VoIP Warning] primary({primary_env})={resp.status_code}:{reason} "
+                        f"fallback({fallback_env})={retry_resp.status_code}:{retry_resp.text[:200]}",
                         flush=True,
                     )
                     continue
@@ -192,12 +250,12 @@ def _send_apns_voip_worker(targets: list, title: str, body: str, data: dict):
                     continue
 
                 print(
-                    f"⚠️ [APNs VoIP Warning] host={primary_host} status={resp.status_code} "
-                    f"reason={reason or resp.text[:200]}",
+                    f"⚠️ [APNs VoIP Warning] env={primary_env} host={primary_host} "
+                    f"status={resp.status_code} reason={reason or resp.text[:200]}",
                     flush=True,
                 )
             except Exception as send_err:
-                print(f"⚠️ [APNs VoIP Send Error] host={primary_host} err={send_err}", flush=True)
+                print(f"⚠️ [APNs VoIP Send Error] env={primary_env} host={primary_host} err={send_err}", flush=True)
     except Exception as exc:
         print(f"⚠️ [APNs VoIP Worker Error] {exc}", flush=True)
 
