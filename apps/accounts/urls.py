@@ -21,6 +21,7 @@ from .views import (
     ParmanentAccountDeleteView,
     DeleteUserDataView,
     RegisterDeviceTokenView,
+    RegisterVoIPTokenView,
 )
 
 urlpatterns = [
@@ -67,6 +68,7 @@ urlpatterns = [
     path("profile/update/", ProfileUpdateView.as_view(), name="profile-update"),
     path("profile/", UserProfileGenericView.as_view(), name="user-profile"),
     path("device-token/", RegisterDeviceTokenView.as_view(), name="register-device-token"),
+    path("voip-token/", RegisterVoIPTokenView.as_view(), name="register-voip-token"),
     path(
         "profile/verify-email-change/",
         VerifyEmailChangeView.as_view(),

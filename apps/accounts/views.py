@@ -664,29 +664,125 @@ class UserProfileGenericView(BaseResponseMixin, RetrieveUpdateAPIView):
         return self.put(request, *args, **kwargs)
 
 
+def _normalize_voip_env(raw_env, raw_sandbox=None):
+    """Normalize APNs VoIP environment value to 'sandbox', 'production', or ''."""
+    if raw_sandbox is not None:
+        if isinstance(raw_sandbox, bool):
+            return "sandbox" if raw_sandbox else "production"
+        s = str(raw_sandbox).strip().lower()
+        if s in ("true", "1", "yes"):
+            return "sandbox"
+        if s in ("false", "0", "no"):
+            return "production"
+    val = str(raw_env or "").strip().lower()
+    if val in ("sandbox", "dev", "development", "debug"):
+        return "sandbox"
+    if val in ("production", "prod", "release", "appstore", "testflight"):
+        return "production"
+    return ""
+
+
 class RegisterDeviceTokenView(BaseResponseMixin, generics.GenericAPIView):
     """
-    Registers or updates the authenticated user's Firebase Cloud Messaging (FCM) device token
-    for background push notifications.
+    Registers or updates the authenticated user's FCM device token and/or
+    iOS PushKit VoIP token for background push notifications & WhatsApp-style calls.
     """
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
         fcm_token = (request.data.get("fcm_token") or request.data.get("token") or "").strip()
-        platform = (request.data.get("platform") or request.data.get("device_platform") or "").strip()[:20]
-        if not fcm_token:
+        voip_token = (request.data.get("voip_token") or "").strip()
+        voip_env = _normalize_voip_env(
+            request.data.get("voip_env") or request.data.get("environment"),
+            request.data.get("sandbox"),
+        )
+        platform = (request.data.get("platform") or request.data.get("device_platform") or "").strip().lower()[:20]
+
+        if not fcm_token and not voip_token:
             return self.error_response(
-                message="fcm_token is required",
+                message="fcm_token or voip_token is required",
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
 
         profile, _ = UserProfile.objects.get_or_create(user=request.user)
-        profile.fcm_token = fcm_token
+        update_fields = ["updated_at"]
+
+        if fcm_token:
+            profile.fcm_token = fcm_token
+            update_fields.append("fcm_token")
+        if voip_token:
+            profile.voip_token = voip_token
+            update_fields.append("voip_token")
+            if voip_env:
+                profile.voip_env = voip_env
+                update_fields.append("voip_env")
         if platform:
             profile.device_platform = platform
-        profile.save(update_fields=["fcm_token", "device_platform", "updated_at"])
+            update_fields.append("device_platform")
+        elif voip_token and not profile.device_platform:
+            profile.device_platform = "ios"
+            update_fields.append("device_platform")
+
+        profile.save(update_fields=update_fields)
 
         return self.success_response(
-            data={"registered": True, "platform": profile.device_platform},
+            data={
+                "registered": True,
+                "platform": profile.device_platform,
+                "fcm_registered": bool(profile.fcm_token),
+                "voip_registered": bool(profile.voip_token),
+                "voip_env": profile.voip_env or None,
+            },
             message="Device token registered for push notifications",
+        )
+
+
+class RegisterVoIPTokenView(BaseResponseMixin, generics.GenericAPIView):
+    """
+    Registers, updates, or clears the authenticated user's iOS PushKit VoIP token
+    for APNs VoIP pushes (apns-topic: com.tawfiq.realsuccess.voip).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        voip_token = (request.data.get("voip_token") or request.data.get("token") or "").strip()
+        voip_env = _normalize_voip_env(
+            request.data.get("voip_env") or request.data.get("environment"),
+            request.data.get("sandbox"),
+        )
+        platform = (request.data.get("platform") or request.data.get("device_platform") or "ios").strip().lower()[:20]
+
+        if not voip_token:
+            return self.error_response(
+                message="voip_token is required",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        profile, _ = UserProfile.objects.get_or_create(user=request.user)
+        profile.voip_token = voip_token
+        profile.device_platform = platform or "ios"
+        update_fields = ["voip_token", "device_platform", "updated_at"]
+        if voip_env:
+            profile.voip_env = voip_env
+            update_fields.append("voip_env")
+        profile.save(update_fields=update_fields)
+
+        return self.success_response(
+            data={
+                "registered": True,
+                "platform": profile.device_platform,
+                "voip_env": profile.voip_env or None,
+            },
+            message="VoIP token registered for iOS calls",
+        )
+
+    def delete(self, request):
+        profile, _ = UserProfile.objects.get_or_create(user=request.user)
+        if profile.voip_token or profile.voip_env:
+            profile.voip_token = ""
+            profile.voip_env = ""
+            profile.save(update_fields=["voip_token", "voip_env", "updated_at"])
+        return self.success_response(
+            data={"registered": False},
+            message="VoIP token cleared",
         )

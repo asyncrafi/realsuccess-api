@@ -141,6 +141,8 @@ class UserProfile(models.Model):
         upload_to="accounts/profile_pictures/", blank=True, null=True
     )
     fcm_token = models.CharField(max_length=512, blank=True, default="")
+    voip_token = models.CharField(max_length=512, blank=True, default="")
+    voip_env = models.CharField(max_length=20, blank=True, default="")  # "sandbox" | "production" | ""
     device_platform = models.CharField(max_length=20, blank=True, default="")
 
     last_active = models.DateTimeField(auto_now=True)
